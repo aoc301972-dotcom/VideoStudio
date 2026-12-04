@@ -23,7 +23,7 @@ import traceback
 import uuid
 
 APP_NAME = "استوديو الفيديو"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".wmv", ".flv", ".3gp", ".mpg", ".mpeg", ".ts", ".mts")
 AUDIO_EXT = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wma")
@@ -635,6 +635,26 @@ class ScreenRecorder:
         self.screen = (1920, 1080)
         self._stop = threading.Event()
 
+    def _cmd(self, mic, fps):
+        # gdigrab يلتقط الشاشة؛ والقص إلى أبعاد زوجية ضروري لأن H.264 يرفض العرض أو الارتفاع الفردي
+        cmd = [tool("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "warning", "-y",
+               "-thread_queue_size", "1024", "-rtbufsize", "512M", "-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1", "-i", "desktop"]
+        if mic:
+            cmd += ["-thread_queue_size", "1024", "-rtbufsize", "64M", "-f", "dshow", "-audio_buffer_size", "50", "-i", f"audio={mic}"]
+        cmd += ["-map", "0:v:0"] + (["-map", "1:a:0"] if mic else [])
+        cmd += ["-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p"]
+        if mic:
+            cmd += ["-c:a", "aac", "-b:a", "160k"]
+        return cmd + [self.path]
+
+    def _log_tail(self, n=6):
+        try:
+            with open(self.log_path, encoding="utf-8", errors="ignore") as f:
+                lines = [l.strip() for l in f if l.strip()]
+            return "\n".join(lines[-n:])
+        except Exception:
+            return ""
+
     def start(self, mic=None, fps=30, on_hotkey=None):
         if sys.platform != "win32":
             raise RuntimeError("تسجيل الشاشة متاح في ويندوز فقط")
@@ -645,18 +665,30 @@ class ScreenRecorder:
         except Exception:
             pass
         self.screen = (u.GetSystemMetrics(0), u.GetSystemMetrics(1))
-        self.path = os.path.join(videos_dir(), "تسجيل_الشاشة_" + time.strftime("%Y-%m-%d_%H-%M-%S") + ".mkv")
-        cmd = [tool("ffmpeg"), "-hide_banner", "-y", "-thread_queue_size", "1024", "-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1", "-i", "desktop"]
-        if mic:
-            cmd += ["-thread_queue_size", "1024", "-f", "dshow", "-i", f"audio={mic}"]
-        cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p"]
-        if mic:
-            cmd += ["-c:a", "aac", "-b:a", "160k"]
-        cmd += [self.path]
+        folder = videos_dir()
+        os.makedirs(folder, exist_ok=True)
+        self.log_path = os.path.join(data_dir(), "recording_log.txt")
+        self.mic_failed = False
         self.events, self.moves = [], []
+        for attempt_mic in ([mic, None] if mic else [None]):
+            self.path = os.path.join(folder, "تسجيل_الشاشة_" + time.strftime("%Y-%m-%d_%H-%M-%S") + ".mkv")
+            self._logf = open(self.log_path, "w", encoding="utf-8", errors="ignore")
+            # السجل يُكتب إلى ملف لا إلى أنبوب: الأنبوب غير المقروء يمتلئ فيتجمد FFmpeg ولا يُحفظ التسجيل
+            self.proc = subprocess.Popen(self._cmd(attempt_mic, fps), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._logf, creationflags=NO_WINDOW)
+            t_start = time.time()
+            time.sleep(1.5)
+            if self.proc.poll() is None:
+                break
+            self._logf.close()
+            err = self._log_tail()
+            log("recording failed to start: " + err)
+            self.proc = None
+            if attempt_mic:
+                self.mic_failed = True   # نعيد المحاولة دون الميكروفون
+                continue
+            raise RuntimeError("تعذر بدء تسجيل الشاشة:\n" + (err or "سبب غير معروف"))
         self._stop.clear()
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
-        self.t0 = time.time() + 0.35   # تأخير تقريبي لبدء التقاط أول إطار
+        self.t0 = t_start + 0.35   # تأخير تقريبي لبدء التقاط أول إطار
         threading.Thread(target=self._track, args=(on_hotkey,), daemon=True).start()
         return self.path
 
@@ -689,19 +721,30 @@ class ScreenRecorder:
         try:
             self.proc.stdin.write(b"q")
             self.proc.stdin.flush()
+            self.proc.stdin.close()
         except Exception:
             pass
         try:
-            self.proc.wait(timeout=20)
+            self.proc.wait(timeout=30)
         except Exception:
-            self.proc.kill()
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=5)
+            except Exception:
+                self.proc.kill()
         self.proc = None
+        try:
+            self._logf.close()
+        except Exception:
+            pass
         src = self.path
-        if not src or not os.path.isfile(src):
-            return None
+        if not src or not os.path.isfile(src) or os.path.getsize(src) < 1024:
+            err = self._log_tail()
+            log("recording not saved: " + err)
+            raise RuntimeError("تعذر حفظ التسجيل" + (":\n" + err if err else ""))
         mp4 = os.path.splitext(src)[0] + ".mp4"
         r = run([tool("ffmpeg"), "-hide_banner", "-y", "-i", src, "-c", "copy", "-movflags", "+faststart", mp4], timeout=600)
-        if r.returncode == 0 and os.path.isfile(mp4):
+        if r.returncode == 0 and os.path.isfile(mp4) and os.path.getsize(mp4) > 1024:
             try:
                 os.remove(src)
             except Exception:
@@ -868,11 +911,25 @@ class Api:
             except Exception:
                 pass
         time.sleep(0.6)
-        self._rec.start(mic or None, int(fps or 30), on_hotkey=lambda: threading.Thread(target=self._hot_stop, daemon=True).start())
-        return True
+        try:
+            self._rec.start(mic or None, int(fps or 30), on_hotkey=lambda: threading.Thread(target=self._hot_stop, daemon=True).start())
+        except Exception:
+            self._restore()
+            raise
+        return {"path": self._rec.path, "mic_failed": self._rec.mic_failed}
+
+    def _restore(self):
+        try:
+            if self._window and not self._dev:
+                self._window.restore()
+        except Exception:
+            pass
 
     def _hot_stop(self):
         r = self.rec_stop()
+        if isinstance(r, dict) and r.get("__error"):
+            self._ev("recerr", r["__error"])
+            r = None
         self._ev("recdone", r)
         try:
             self._window.restore()
@@ -886,6 +943,7 @@ class Api:
         p = self._rec.stop()
         if not p:
             raise RuntimeError("تعذر حفظ التسجيل")
+        self._restore()
         media = self.add_media([p])
         return {"media": media[0] if isinstance(media, list) and media else None, "clicks": self._rec.events, "moves": self._rec.moves}
 

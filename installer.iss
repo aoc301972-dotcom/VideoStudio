@@ -2,7 +2,7 @@
 [Setup]
 AppId={{AFBFBC72-637C-452C-8191-CEA2631866E2}
 AppName=استوديو الفيديو
-AppVersion=1.0.0
+AppVersion=1.0.1
 AppPublisher=VideoStudio
 DefaultDirName={autopf}\VideoStudio
 DefaultGroupName=استوديو الفيديو
