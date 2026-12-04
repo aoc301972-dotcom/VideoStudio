@@ -23,7 +23,7 @@ import traceback
 import uuid
 
 APP_NAME = "استوديو الفيديو"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".wmv", ".flv", ".3gp", ".mpg", ".mpeg", ".ts", ".mts")
 AUDIO_EXT = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wma")
@@ -637,10 +637,10 @@ class ScreenRecorder:
 
     def _cmd(self, mic, fps):
         # gdigrab يلتقط الشاشة؛ والقص إلى أبعاد زوجية ضروري لأن H.264 يرفض العرض أو الارتفاع الفردي
-        cmd = [tool("ffmpeg"), "-hide_banner", "-nostdin", "-nostats", "-loglevel", "warning", "-y",
-               "-thread_queue_size", "1024", "-rtbufsize", "512M", "-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1", "-i", "desktop"]
+        cmd = [tool("ffmpeg"), "-hide_banner", "-nostats", "-loglevel", "warning", "-y",
+               "-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1", "-i", "desktop"]
         if mic:
-            cmd += ["-thread_queue_size", "1024", "-rtbufsize", "64M", "-f", "dshow", "-audio_buffer_size", "50", "-i", f"audio={mic}"]
+            cmd += ["-rtbufsize", "64M", "-f", "dshow", "-audio_buffer_size", "50", "-i", f"audio={mic}"]
         cmd += ["-map", "0:v:0"] + (["-map", "1:a:0"] if mic else [])
         cmd += ["-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p"]
         if mic:
